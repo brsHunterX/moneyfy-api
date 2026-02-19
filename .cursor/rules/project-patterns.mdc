@@ -1,0 +1,610 @@
+# Padrões do Projeto Moneyfy API
+
+Este documento define os padrões, convenções e práticas da API Moneyfy.
+
+> **Nota**: Para documentação detalhada e completa dos padrões de arquitetura, consulte o arquivo [`PATTERNS.md`](../../PATTERNS.md) na raiz do projeto.
+
+## Visão Geral do Projeto
+
+### Tecnologias Principais
+
+- **Fastify**: 5.6.1 - Framework web de alta performance
+- **TypeScript**: 5.9.3 com modo strict
+- **Drizzle ORM**: 0.44.7 - ORM type-safe para PostgreSQL
+- **Zod**: 4.1.12 - Validação e tipagem de schemas
+- **PostgreSQL**: Banco de dados relacional (via `pg` 8.16.3)
+- **fastify-type-provider-zod**: 6.1.0 - Type safety end-to-end com Zod
+- **drizzle-zod**: 0.8.3 - Integração entre Drizzle ORM e Zod
+
+### Ferramentas de Desenvolvimento
+
+- **Biome/Ultracite**: 6.4.1 - Linting e formatação de código
+- **tsx**: 4.20.6 - Execução TypeScript em desenvolvimento
+- **drizzle-kit**: 0.31.6 - Ferramentas de migração e gerenciamento de schema
+- **pnpm**: 10.20.0 - Gerenciador de pacotes
+
+### Bibliotecas de Suporte
+
+- **@fastify/jwt**: 10.0.0 - Autenticação JWT
+- **@fastify/swagger**: 9.5.2 - Geração de documentação OpenAPI
+- **@scalar/fastify-api-reference**: 1.38.1 - Interface interativa de documentação
+- **bcrypt**: 6.0.0 - Hash de senhas
+- **date-fns**: 4.1.0 - Manipulação de datas
+- **uuidv7**: 1.0.2 - Geração de UUIDs versão 7
+
+### DevOps
+
+- **Husky**: 9.1.7 - Git hooks
+- **lint-staged**: 16.2.7 - Linting em commits
+
+## Estrutura de Diretórios
+
+```
+src/
+├── server.ts          # Servidor principal da aplicação
+├── env.ts             # Validação de variáveis de ambiente
+├── routes/            # Rotas da API (endpoints)
+│   ├── auth/         # Rotas de autenticação
+│   ├── users/        # Rotas de usuários
+│   ├── categories/   # Rotas de categorias
+│   └── ...           # Outras rotas
+├── schemas/           # Schemas Zod para validação e tipagem
+│   ├── auth/         # Schemas de autenticação
+│   ├── user/         # Schemas de usuário
+│   └── ...           # Outros schemas
+├── db/                # Banco de dados
+│   ├── schema/       # Schemas do Drizzle ORM
+│   ├── migrations/   # Migrations do banco de dados
+│   └── seed.ts       # Script de seed do banco
+├── lib/               # Funções utilitárias reutilizáveis
+│   └── utils/        # Utilitários diversos
+└── plugins/           # Plugins do Fastify (cross-cutting concerns)
+```
+
+## Padrões de Arquitetura
+
+O projeto segue uma arquitetura em camadas com separação clara de responsabilidades entre **Rotas**, **Serviços** e **Schemas**.
+
+### Separação de Responsabilidades
+
+- **Rotas** (`src/routes/`): Responsáveis apenas pela orquestração HTTP
+  - Validação de entrada usando schemas Zod
+  - Chamada de serviços para lógica de negócio
+  - Tratamento de erros e formatação de respostas HTTP
+
+- **Serviços** (`src/services/`): Contêm toda a lógica de negócio
+  - Funções puras que não dependem do Fastify
+  - Acesso ao banco de dados via Drizzle ORM
+  - Validações de negócio e transformações de dados
+
+- **Schemas** (`src/schemas/`): Fonte única de verdade para validação e tipagem
+  - Usados nas rotas para validação
+  - Usados nos serviços para inferir tipos TypeScript
+  - Geram documentação OpenAPI automaticamente
+
+### Fluxo de Dados
+
+```
+1. Requisição HTTP → Rota
+2. Rota valida entrada usando Schema Zod
+3. Rota chama Serviço com dados validados
+4. Serviço executa lógica de negócio (acessa banco, valida regras, etc.)
+5. Serviço retorna dados ou lança erro
+6. Rota trata erro ou formata resposta usando Schema Zod
+7. Rota retorna resposta HTTP
+```
+
+Para detalhes completos sobre arquitetura, consulte [`PATTERNS.md`](../../PATTERNS.md).
+
+## Padrões de Código TypeScript
+
+### Configuração TypeScript
+
+- **Strict Mode**: Sempre habilitado
+- **Strict Null Checks**: Habilitado
+- **Module Resolution**: `node16` / `nodenext`
+- **Target**: `es2022`
+- **Path Aliases**: `@/` aponta para `./src/`
+
+### Path Aliases
+
+Use o alias `@/` para imports relativos ao `src/`:
+
+```typescript
+// ✅ Correto - usando path alias
+import { db } from '@/db';
+import { env } from '@/env';
+import { users } from '@/db/schema';
+
+// ❌ Evitar - imports relativos longos
+import { db } from '../../db';
+```
+
+### Tipos vs Interfaces
+
+**Preferir `type` ao invés de `interface`:**
+
+```typescript
+// ✅ Correto
+type UserProps = {
+  id: string;
+  email: string;
+};
+
+// ❌ Evitar
+interface UserProps {
+  id: string;
+  email: string;
+}
+```
+
+### Imports
+
+- Use imports nomeados quando possível
+- Use `import type` para imports apenas de tipos
+- Evite `any`, prefira `unknown` ou tipos específicos
+
+## Padrões de Rotas Fastify
+
+### Estrutura Básica
+
+Todas as rotas devem usar `FastifyPluginAsyncZod` e seguir este padrão:
+
+```typescript
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+
+import { getCategoryOptionsSchema, getCategoryResponseSchema } from '@/schemas/category';
+import { errorResponseSchema } from '@/schemas/api';
+
+export const getCategoryRoute: FastifyPluginAsyncZod = async (app) => {
+	app.get(
+		'/:slug',
+		{
+			schema: {
+				summary: 'Get category by slug',
+				tags: ['Categories'],
+				params: getCategoryOptionsSchema,
+				response: {
+					200: getCategoryResponseSchema,
+					404: errorResponseSchema,
+				},
+			},
+		},
+		async (req, res) => {
+			const { slug } = req.params; // Tipado automaticamente!
+
+			// Lógica da rota
+			return res.status(200).send({ data: 'result' });
+		},
+	);
+};
+```
+
+### Padrão de Nomenclatura de Rotas
+
+- Arquivos: `{action}.ts` (ex: `get.ts`, `create.ts`, `list.ts`)
+- Exports: `{action}{Resource}Route` (ex: `getUserRoute`, `createExpenseRoute`)
+- Cada arquivo exporta uma rota específica
+
+### Organização de Rotas
+
+Cada recurso deve ter seu próprio diretório em `src/routes/`:
+
+```
+src/routes/
+├── auth/
+│   ├── sign-in.ts
+│   ├── sign-up.ts
+│   └── index.ts        # Agrega todas as rotas de auth
+├── users/
+│   ├── list.ts
+│   ├── get.ts
+│   ├── create.ts
+│   ├── update.ts
+│   ├── delete.ts
+│   └── index.ts        # Agrega todas as rotas de users
+```
+
+### Schema de Rota
+
+Cada rota deve definir um schema completo com:
+
+- `summary`: Descrição curta da rota (aparece na documentação)
+- `tags`: Array de tags para agrupamento na documentação
+- `params`: Schema Zod para parâmetros de URL (use `{action}OptionsSchema`)
+- `querystring`: Schema Zod para query parameters (use `{action}OptionsSchema`)
+- `body`: Schema Zod para corpo da requisição (use `{action}PayloadSchema`)
+- `response`: Objeto com schemas por status code (use `{action}ResponseSchema`)
+
+### Autenticação
+
+Para rotas protegidas, use o decorator `authenticate`:
+
+```typescript
+{
+	preHandler: [app.authenticate],
+	schema: {
+		security: [{ bearerAuth: [] }],
+		// ... outros schemas
+	},
+}
+```
+
+## Padrões de Banco de Dados
+
+### Drizzle ORM
+
+Use Drizzle ORM para todas as queries:
+
+```typescript
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { users } from '@/db/schema';
+
+const result = await db
+	.select()
+	.from(users)
+	.where(eq(users.email, email))
+	.limit(1);
+```
+
+### Schemas de Tabelas
+
+Schemas devem ser definidos em `src/db/schema/`:
+
+```typescript
+import { pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { uuidv7 } from 'uuidv7';
+
+export const users = pgTable(
+	'users',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => uuidv7()),
+		email: text('email').notNull(),
+		name: text('name').notNull(),
+		password: text('password').notNull(),
+		createdAt: timestamp('created_at', { mode: 'string' })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp('updated_at', { mode: 'string' }),
+		deletedAt: timestamp('deleted_at', { mode: 'string' }),
+	},
+	(table) => [uniqueIndex('users_email_unique').on(table.email)],
+);
+```
+
+### Nomenclatura
+
+- Tabelas: `snake_case` (configurado no `drizzle.config.ts`)
+- Colunas: `snake_case`
+- IDs: Use `uuidv7()` para UUIDs versão 7
+
+### Migrations
+
+- Nomenclatura: `{contador}_{ação}_{tabela}.sql`
+- Exemplo: `0000_create_table_users.sql`, `0001_create_table_categories.sql`
+- Use `pnpm db:generate` para gerar migrations baseadas nos schemas
+
+## Validação com Zod
+
+### Schemas de Validação
+
+Schemas devem ser definidos em `src/schemas/` e seguir padrão de nomenclatura:
+
+- **`{action}{Resource}OptionsSchema`**: Para params e querystring
+- **`{action}{Resource}PayloadSchema`**: Para body
+- **`{action}{Resource}ResponseSchema`**: Para respostas
+
+```typescript
+// src/schemas/user/index.ts
+import { z } from 'zod';
+import { createSelectSchema } from 'drizzle-zod';
+import { users } from '@/db/schema';
+
+export const findUserOptionsSchema = z.object({
+	id: z.string(),
+});
+
+export const findUserResponseSchema = createSelectSchema(users).omit({
+	password: true,
+});
+```
+
+### Integração com Drizzle-Zod
+
+Use `createSelectSchema` para criar schemas baseados em tabelas:
+
+```typescript
+import { createSelectSchema } from 'drizzle-zod';
+import { users } from '@/db/schema';
+
+// Schema completo
+const userSchema = createSelectSchema(users);
+
+// Schema parcial
+const userPublicSchema = createSelectSchema(users).pick({
+	id: true,
+	name: true,
+	email: true,
+});
+```
+
+### Uso em Rotas e Serviços
+
+**Em Rotas:**
+
+```typescript
+import { findUserOptionsSchema, findUserResponseSchema } from '@/schemas/user';
+
+schema: {
+	params: findUserOptionsSchema,
+	response: {
+		200: findUserResponseSchema,
+	},
+}
+```
+
+**Em Serviços:**
+
+```typescript
+import type { findUserOptionsSchema } from '@/schemas/user';
+import type { z } from 'zod';
+
+type FindUserOptions = z.infer<typeof findUserOptionsSchema>;
+
+const findUser = async (options: FindUserOptions) => {
+	// options é tipado automaticamente
+};
+```
+
+## Autenticação e Segurança
+
+### JWT
+
+O projeto usa `@fastify/jwt` para autenticação:
+
+```typescript
+// Configuração no server.ts
+app.register(fastifyJwt, {
+	secret: env.JWT_SECRET,
+	sign: {
+		expiresIn: env.JWT_EXPIRES_IN,
+	},
+});
+
+// Uso em rotas protegidas
+preHandler: [app.authenticate],
+```
+
+### Hash de Senhas
+
+Use `bcrypt` para hash de senhas:
+
+```typescript
+import { hashPassword, verifyPassword } from '@/lib/utils/password';
+
+// Hash de senha
+const hashedPassword = await hashPassword(password);
+
+// Verificação de senha
+const isValid = await verifyPassword(password, hashedPassword);
+```
+
+## Documentação da API
+
+### Scalar API Reference
+
+O projeto usa **Scalar API Reference** para documentação interativa:
+
+- **URL**: `/docs` (configurado no `server.ts`)
+- Schemas definidos nas rotas são automaticamente convertidos para OpenAPI
+- Use `tags` no schema das rotas para agrupamento
+
+```typescript
+schema: {
+	summary: 'Get user by ID',
+	tags: ['Users'],
+	// ... outros schemas
+}
+```
+
+### Tags Padronizadas
+
+Use tags consistentes para agrupar rotas:
+
+- `"Auth"`: Rotas de autenticação
+- `"Users"`: Rotas de usuários
+- `"Categories"`: Rotas de categorias
+- `"Expenses"`: Rotas de despesas
+- `"Incomes"`: Rotas de receitas
+- `"Plannings"`: Rotas de planejamentos
+
+## Variáveis de Ambiente
+
+Variáveis de ambiente devem ser validadas usando Zod em `src/env.ts`:
+
+```typescript
+import z from 'zod';
+
+const schema = z.object({
+	PORT: z.coerce.number().default(3000),
+	NODE_ENV: z.enum(['development', 'production']).default('development'),
+	DATABASE_URL: z.url(),
+	JWT_SECRET: z.string().min(32),
+	JWT_EXPIRES_IN: z.string().default('15m'),
+	JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+});
+
+export const env = schema.parse(process.env);
+```
+
+### Variáveis Comuns
+
+- `DATABASE_URL`: URL de conexão com PostgreSQL (obrigatória)
+- `PORT`: Porta do servidor (padrão: 3000)
+- `NODE_ENV`: Ambiente (`development` ou `production`)
+- `JWT_SECRET`: Secret para assinatura de tokens JWT (mínimo 32 caracteres)
+- `JWT_EXPIRES_IN`: Tempo de expiração do access token (padrão: `15m`)
+- `JWT_REFRESH_EXPIRES_IN`: Tempo de expiração do refresh token (padrão: `7d`)
+
+## Scripts e Comandos
+
+### Desenvolvimento
+
+- **`pnpm dev`**: Inicia servidor em desenvolvimento com hot-reload (tsx watch)
+- **`pnpm start`**: Inicia servidor em produção (requer build prévio)
+
+### Formatação e Linting
+
+- **`pnpm format`**: Formata código usando Biome
+- **`pnpm lint`**: Executa linter e corrige problemas automaticamente
+
+### Banco de Dados
+
+- **`pnpm db:generate`**: Gera migrations baseadas nos schemas
+- **`pnpm db:migrate`**: Executa migrations pendentes
+- **`pnpm db:push`**: Sincroniza schema diretamente com o banco (desenvolvimento)
+- **`pnpm db:drop`**: Remove migrations do banco (interativo)
+- **`pnpm db:reset`**: Reseta banco completamente (drop, migrations e seeds)
+- **`pnpm db:seed`**: Popula banco com dados iniciais
+- **`pnpm db:studio`**: Abre Drizzle Studio para visualizar o banco
+
+## Ferramentas de Qualidade
+
+### Biome/Ultracite
+
+O projeto usa **Ultracite** (preset do Biome) para linting e formatação:
+
+- **Formatação automática**: `pnpm dlx ultracite fix`
+- **Verificação**: `pnpm dlx ultracite check`
+- **Configuração**: Regras definidas em `.cursor/rules/ultracite.mdc`
+
+### Git Hooks
+
+- **Husky**: Gerencia git hooks
+- **lint-staged**: Executa linting apenas em arquivos staged antes do commit
+- Configurado para executar `pnpm dlx ultracite fix` em arquivos TypeScript, JSON, CSS, Markdown
+
+## Convenções de Nomenclatura
+
+### Arquivos
+
+- Rotas: `kebab-case.ts` (ex: `sign-in.ts`, `get.ts`)
+- Schemas: `kebab-case.ts` (ex: `index.ts` dentro de `schemas/user/`)
+- Serviços: `{action}.service.ts` (ex: `sign-in.service.ts`)
+- Utilitários: `kebab-case.ts` (ex: `password.ts`)
+
+### Funções e Variáveis
+
+- Funções: `camelCase` (ex: `findUser`, `createExpense`)
+- Constantes: `UPPER_SNAKE_CASE` (ex: `MAX_RETRIES`)
+- Tipos: `PascalCase` (ex: `UserProps`, `ExpenseOptions`)
+
+### Schemas Zod
+
+- Schemas: `{action}{Resource}OptionsSchema`, `{action}{Resource}PayloadSchema`, `{action}{Resource}ResponseSchema`
+- Exemplos: `findUserOptionsSchema`, `createExpensePayloadSchema`, `listCategoriesResponseSchema`
+
+## Tratamento de Erros
+
+### Formato de Erro Padrão
+
+Use o formato de erro padrão do projeto:
+
+```typescript
+return res.status(404).send({
+	errors: [
+		{
+			status: '404',
+			title: 'Not Found',
+			detail: 'User not found',
+		},
+	],
+});
+```
+
+### Error Handler Global
+
+O servidor possui um error handler global configurado em `server.ts` que formata erros automaticamente.
+
+## Exemplo Completo de Rota
+
+```typescript
+import { eq } from 'drizzle-orm';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+
+import { db } from '@/db';
+import { users } from '@/db/schema';
+import { errorResponseSchema } from '@/schemas/api';
+import { findUserOptionsSchema, findUserResponseSchema } from '@/schemas/user';
+
+export const getUserRoute: FastifyPluginAsyncZod = async (app) => {
+	app.get(
+		'/:id',
+		{
+			preHandler: [app.authenticate],
+			schema: {
+				summary: 'Get user by ID',
+				tags: ['Users'],
+				security: [{ bearerAuth: [] }],
+				params: findUserOptionsSchema,
+				response: {
+					200: findUserResponseSchema,
+					401: errorResponseSchema,
+					404: errorResponseSchema,
+				},
+			},
+		},
+		async (req, res) => {
+			const { id } = req.params;
+
+			const result = await db
+				.select()
+				.from(users)
+				.where(eq(users.id, id))
+				.limit(1);
+
+			if (result.length === 0) {
+				return res.status(404).send({
+					errors: [
+						{
+							status: '404',
+							title: 'Not Found',
+							detail: 'User not found',
+						},
+					],
+				});
+			}
+
+			const { password: _password, ...user } = result[0];
+
+			return res.status(200).send(user);
+		},
+	);
+};
+```
+
+## Checklist para Novas Rotas
+
+- [ ] Rota criada em `src/routes/{recurso}/{action}.ts`
+- [ ] Usa `FastifyPluginAsyncZod` como tipo
+- [ ] Schema completo definido (summary, tags, params/body, response)
+- [ ] Schemas Zod criados em `src/schemas/{recurso}/index.ts`
+- [ ] Padrão de nomenclatura seguido (`{action}{Resource}Route`)
+- [ ] Rota registrada no `index.ts` do recurso
+- [ ] Rota registrada no `server.ts` com prefix apropriado
+- [ ] Autenticação configurada se necessário (`preHandler: [app.authenticate]`)
+- [ ] Tratamento de erros implementado
+- [ ] Documentação atualizada (tags corretas)
+
+## Referências
+
+- [`PATTERNS.md`](../../PATTERNS.md): Documentação completa e detalhada dos padrões de arquitetura
+- [`.cursor/rules/ultracite.mdc`](ultracite.mdc): Regras de formatação e linting
+- [Fastify Documentation](https://www.fastify.io/)
+- [Drizzle ORM Documentation](https://orm.drizzle.team/)
+- [Zod Documentation](https://zod.dev/)
